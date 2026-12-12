@@ -1,0 +1,104 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { Container, Spacer, Text } from '@mariozechner/pi-tui';
+import packageJson from '../../package.json';
+import { theme } from '../theme.js';
+import { getModelDisplayName } from '../utils/model.js';
+import { isCommandAvailable } from '../tools/polymarket/polymarket-trade.js';
+
+const INTRO_WIDTH = 60;
+
+export class IntroComponent extends Container {
+  private readonly modelText: Text;
+
+  constructor(model: string) {
+    super();
+
+    // No demo banner is possible here: Polymarket has one environment and no
+    // testnet, so every session is real money. The Kalshi original keyed a
+    // banner off POLYMARKET_USE_DEMO, which nothing reads.
+    const welcomeText = 'Polymarket Trading Bot CLI';
+    const versionText = ` v${packageJson.version}`;
+    const fullText = welcomeText + versionText;
+    const padding = Math.max(0, Math.floor((INTRO_WIDTH - fullText.length - 2) / 2));
+    const trailing = Math.max(0, INTRO_WIDTH - fullText.length - padding - 2);
+
+    this.addChild(new Spacer(1));
+    this.addChild(new Text(theme.primary('═'.repeat(INTRO_WIDTH)), 0, 0));
+    this.addChild(
+      new Text(
+        theme.primary(
+          `║${' '.repeat(padding)}${theme.bold(welcomeText)}${theme.muted(versionText)}${' '.repeat(
+            trailing,
+          )}║`,
+        ),
+        0,
+        0,
+      ),
+    );
+    this.addChild(new Text(theme.primary('═'.repeat(INTRO_WIDTH)), 0, 0));
+    this.addChild(new Spacer(1));
+
+    this.addChild(
+      new Text(
+        theme.bold(
+          theme.primary(
+            `
+ ██████╗  ██████╗████████╗ █████╗  ██████╗  ██████╗ ███╗   ██╗
+██╔═══██╗██╔════╝╚══██╔══╝██╔══██╗██╔════╝ ██╔═══██╗████╗  ██║
+██║   ██║██║        ██║   ███████║██║  ███╗██║   ██║██╔██╗ ██║
+██║   ██║██║        ██║   ██╔══██║██║   ██║██║   ██║██║╚██╗██║
+╚██████╔╝╚██████╗   ██║   ██║  ██║╚██████╔╝╚██████╔╝██║ ╚████║
+ ╚═════╝  ╚═════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝  ╚═════╝ ╚═╝  ╚═══╝`,
+          ),
+        ),
+        0,
+        0,
+      ),
+    );
+
+
+    this.addChild(new Spacer(1));
+    this.addChild(new Text('AI-powered prediction market terminal.', 0, 0));
+    this.addChild(new Spacer(1));
+    const cmd = (label: string) => theme.muted(label.padEnd(11));
+    // Single list so the intro cannot drift from autocomplete; entries the
+    // configured wallet cannot run are filtered out below.
+    const commandRows: Array<[string, string]> = [
+      ['/search', 'Search events by theme, ticker, or free-text; /search edge for edge scan'],
+      ['/similar', '<slug|"text">    Related markets (Octagon)'],
+      ['/events', '[ticker]  Octagon events + outcome ladder'],
+      ['/trust', '<event_ticker>  Octagon Trust Index (--verbose for per-contract)'],
+      ['/report', '<event_ticker>  Full Octagon markdown report (--refresh for fresh)'],
+      ['/catalysts', 'upcoming --days N  Markets closing soon, grouped by week'],
+      ['/wallet', 'show|import              Manage your wallet'],
+      ['/portfolio', 'Overview, positions, value, status'],
+      ['/analyze', '<ticker>  Full analysis: edge, research, Kelly sizing'],
+      ['/watch', '<ticker>  Live price/orderbook feed'],
+      ['/backtest', 'Model accuracy scorecard + live edge scanner'],
+      ['/orders', 'Your resting orders on the CLOB'],
+      ['/orders', 'cancel <order>       Cancel a resting order'],
+      ['/buy /sell', '<slug> <shares> [price] [outcome]'],
+      ['/help', '[command]  Show help (/help <command> for details)'],
+      ['/quit', 'Quit CLI session'],
+    ];
+    for (const [name, desc] of commandRows) {
+      const bare = name.split(' ')[0]!.replace(/^\//, '');
+      // Gated on the configured wallet: no key, no order commands.
+      if (!isCommandAvailable(bare)) continue;
+      this.addChild(new Text(cmd(name) + desc, 0, 0));
+    }
+    this.addChild(new Spacer(1));
+    this.addChild(new Text(theme.muted('Ask anything: ') + '"analyze world-cup-winner"  "search crypto"  "show my portfolio"', 0, 0));
+    this.modelText = new Text('', 0, 0);
+    this.addChild(this.modelText);
+    this.setModel(model);
+  }
+
+  setModel(model: string) {
+    this.modelText.setText(
+      `${theme.muted('Model: ')}${theme.primary(getModelDisplayName(model))}${theme.muted(
+        '. Type /model to change.',
+      )}`,
+    );
+  }
+}

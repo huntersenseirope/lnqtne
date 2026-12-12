@@ -1,0 +1,182 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { stripVTControlCharacters } from 'node:util';
+import type { ScanResult } from '../scan/loop.js';
+import type { EdgeSnapshot } from '../scan/types.js';
+import type { EdgeRow } from '../db/edge.js';
+
+function truncate(s: string, max: number): string {
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+/** Visible width, ignoring ANSI colouring. */
+const visibleWidth = (s: string) => stripVTControlCharacters(s).length;
+
+/**
+ * Truncate to `max` visible columns, passing ANSI escapes through untouched so
+ * a colour code is never sliced in half.
+ */
+function truncateVisible(s: string, max: number): string {
+  if (visibleWidth(s) <= max) return s;
+  const token = /(\u001b\[[0-9;]*m)|([\s\S])/g;
+  let out = '';
+  let seen = 0;
+  let coloured = false;
+  let m: RegExpExecArray | null;
+  while ((m = token.exec(s)) !== null) {
+    if (m[1]) {
+      out += m[1];
+      coloured = true;
+      continue;
+    }
+    if (seen >= max - 1) break;
+    out += m[2];
+    seen++;
+  }
+  return out + '…' + (coloured ? '\u001b[0m' : '');
+}
+
+/**
+ * Width budget for a table. Only interactive output is constrained: piped
+ * output, `--json` and tests must stay byte-identical to what they printed
+ * before this became width-aware.
+ */
+function terminalBudget(): number {
+  if (!process.stdout.isTTY) return Infinity;
+  return Math.max(40, process.stdout.columns || 80);
+}
+
+/**
+ * Render a bordered table.
+ *
+ * Cells are whitespace-normalised first: some upstream titles carry embedded
+ * newlines, which would otherwise split a row across lines and break every
+ * border below it.
+ *
+ * When the natural table is wider than the terminal, the widest text columns
+ * shrink until it fits — wrapping mangles the borders far worse than an
+ * ellipsis does.
+ */
+export function formatTable(headers: string[], rows: string[][], maxWidth?: number): string {
+  const clean = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const heads = headers.map(clean);
+  const cells = rows.map((r) => heads.map((_, i) => clean(r[i] ?? '')));
+
+  const colWidths = heads.map((h, i) =>
+    Math.max(visibleWidth(h), ...cells.map((r) => visibleWidth(r[i] ?? '')))
+  );
+
+  // Each column costs its content plus two padding spaces and a border; one
+  // extra border closes the row.
+  const chrome = colWidths.length * 3 + 1;
+  const budget = maxWidth ?? terminalBudget();
+  const MIN_COL = 8;
+  // Eight is a comfort floor, not a hard one. Six columns bottom out at
+  // 6 * 8 + 19 = 67, so stopping there hands a 40-66 column terminal a
+  // table wider than its budget, which then wraps: the exact failure this
+  // shrinking exists to prevent. Take a second pass down to one column
+  // when the budget still demands it.
+  const HARD_MIN = 1;
+  let floor = MIN_COL;
+  let total = colWidths.reduce((a, b) => a + b, 0) + chrome;
+  while (total > budget) {
+    let widest = 0;
+    for (let i = 1; i < colWidths.length; i++) {
+      if (colWidths[i] > colWidths[widest]) widest = i;
+    }
+    if (colWidths[widest] <= floor) {
+      if (floor === HARD_MIN) break;
+      floor = HARD_MIN;
+      continue;
+    }
+    colWidths[widest] = Math.max(floor, colWidths[widest] - (total - budget));
+    total = colWidths.reduce((a, b) => a + b, 0) + chrome;
+  }
+
+  const fit = (s: string, w: number) => {
+    const t = truncateVisible(s, w);
+    return t + ' '.repeat(Math.max(0, w - visibleWidth(t)));
+  };
+  const sep = '─';
+
+  const topBorder = '┌' + colWidths.map((w) => sep.repeat(w + 2)).join('┬') + '┐';
+  const headerRow = '│' + heads.map((h, i) => ` ${fit(h, colWidths[i])} `).join('│') + '│';
+  const midBorder = '├' + colWidths.map((w) => sep.repeat(w + 2)).join('┼') + '┤';
+  const bottomBorder = '└' + colWidths.map((w) => sep.repeat(w + 2)).join('┴') + '┘';
+
+  const dataRows = cells.map(
+    (row) => '│' + colWidths.map((w, i) => ` ${fit(row[i] ?? '', w)} `).join('│') + '│'
+  );
+
+  return [topBorder, headerRow, midBorder, ...dataRows, bottomBorder].join('\n');
+}
+
+function fmtEdge(edge: number): string {
+  const pct = (edge * 100).toFixed(1);
+  return edge >= 0 ? `+${pct}%` : `${pct}%`;
+}
+
+function fmtProb(prob: number): string {
+  return `${(prob * 100).toFixed(1)}%`;
+}
+
+function fmtTimestamp(epoch: number): string {
+  const d = new Date(epoch * 1000);
+  const now = Date.now();
+  const diffMs = now - d.getTime();
+  const diffMin = Math.floor(diffMs / 60_000);
+
+  if (diffMin < 1) return 'just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export function formatScanTable(result: ScanResult): string {
+  const lines: string[] = [];
+
+  if (result.edgeSnapshots.length === 0) {
+    lines.push('No edges found in this scan.');
+  } else {
+    const rows = result.edgeSnapshots.map((s) => [
+      s.ticker,
+      fmtProb(s.modelProb),
+      fmtProb(s.marketProb),
+      fmtEdge(s.edge),
+      s.confidence,
+      truncate(s.drivers[0]?.claim ?? '-', 40),
+    ]);
+
+    lines.push(formatTable(
+      ['Ticker', 'Model%', 'Market%', 'Edge', 'Confidence', 'Top Driver'],
+      rows
+    ));
+  }
+
+  const actionable = result.edgeSnapshots.filter(
+    (s) => s.confidence === 'high' || s.confidence === 'very_high'
+  ).length;
+  const secs = (result.duration / 1000).toFixed(1);
+  lines.push('');
+  lines.push(`Scanned ${result.eventsScanned} events, found ${actionable} actionable edges in ${secs}s`);
+
+  return lines.join('\n');
+}
+
+export function formatEdgeTable(rows: EdgeRow[]): string {
+  if (rows.length === 0) return 'No edges found.';
+
+  const tableRows = rows.map((r) => [
+    r.ticker,
+    fmtProb(r.model_prob),
+    fmtProb(r.market_prob),
+    fmtEdge(r.edge),
+    r.confidence ?? '-',
+    fmtTimestamp(r.timestamp),
+  ]);
+
+  return formatTable(
+    ['Ticker', 'Model%', 'Market%', 'Edge', 'Confidence', 'Timestamp'],
+    tableRows
+  );
+}
